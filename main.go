@@ -49,15 +49,27 @@ func main() {
 		return
 	}
 
-	cnt, err := strconv.Atoi(args[0])
-	cmdName := args[1]
-	cmdArgs := args[2:]
-
+	cnt, cmdName, cmdArgs, err := parseCommandArgs(args)
 	if err != nil {
-		panic(err)
+		errorf("argument error: %s", err)
+		parser.WriteHelp(os.Stderr)
+		os.Exit(1)
 	}
 
 	ntimes(cnt, cmdName, cmdArgs, os.Stdin, os.Stdout, os.Stderr, opts.Parallels)
+}
+
+func parseCommandArgs(args []string) (int, string, []string, error) {
+	if len(args) < 2 {
+		return 0, "", nil, fmt.Errorf("expected N and COMMAND")
+	}
+
+	cnt, err := strconv.Atoi(args[0])
+	if err != nil {
+		return 0, "", nil, fmt.Errorf("invalid repeat count %q: %w", args[0], err)
+	}
+
+	return cnt, args[1], args[2:], nil
 }
 
 func ntimes(cnt int, cmdName string, cmdArgs []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, parallels int) {
