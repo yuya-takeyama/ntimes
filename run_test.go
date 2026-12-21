@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -89,13 +92,14 @@ func TestRunFailFast(t *testing.T) {
 func TestRunFailFastCancelsRunning(t *testing.T) {
 	t.Parallel()
 
-	lock := t.TempDir() + "/lock"
-	script := "if mkdir '" + lock + "' 2>/dev/null; then sleep 3; echo slow; else echo fastfail; exit 4; fi"
-
+	lock := filepath.Join(t.TempDir(), "lock")
 	stdout := &syncBuffer{}
 	stderr := &bytes.Buffer{}
 	start := time.Now()
-	code := run(context.Background(), []string{"2", "-p", "2", "--", "sh", "-c", script}, strings.NewReader(""), stdout, stderr)
+	code := run(context.Background(), []string{
+		"2", "-p", "2", "--",
+		os.Args[0], "-test.run=^TestHelperProcess$", "--", "failfast", lock,
+	}, strings.NewReader(""), stdout, stderr)
 	elapsed := time.Since(start)
 	if code != 4 {
 		t.Fatalf("exit code = %d, want 4, stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -105,6 +109,35 @@ func TestRunFailFastCancelsRunning(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "slow") {
 		t.Fatalf("cancelled command should not finish: %q", stdout.String())
+	}
+}
+
+func TestHelperProcess(t *testing.T) {
+	args := os.Args
+	idx := -1
+	for i, arg := range args {
+		if arg == "--" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || idx+2 >= len(args) {
+		return
+	}
+
+	switch args[idx+1] {
+	case "failfast":
+		lock := args[idx+2]
+		if err := os.Mkdir(lock, 0o700); err != nil {
+			fmt.Println("fastfail")
+			os.Exit(4)
+		}
+		time.Sleep(5 * time.Second)
+		fmt.Println("slow")
+		os.Exit(0)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown helper mode %q\n", args[idx+1])
+		os.Exit(2)
 	}
 }
 
