@@ -180,6 +180,14 @@ Options:
 %s`, fs.FlagUsages())
 }
 
+type runState struct {
+	mu              sync.Mutex
+	failed          bool
+	failCode        int
+	continueOnError bool
+	cancel          context.CancelFunc
+}
+
 func execute(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io.Writer) int {
 	if cfg.n == 0 {
 		return 0
@@ -192,76 +200,95 @@ func execute(ctx context.Context, cfg config, stdin io.Reader, stdout, stderr io
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	state := &runState{continueOnError: cfg.continueOnError, cancel: cancel}
 	sem := make(chan struct{}, cfg.parallels)
 	var wg sync.WaitGroup
 
-	var (
-		mu       sync.Mutex
-		failed   bool
-		failCode int
-	)
-	recordFailure := func(code int) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !failed {
-			failed = true
-			if code <= 0 {
-				code = 1
-			}
-			failCode = code
-		}
-		if !cfg.continueOnError {
-			cancel()
-		}
-	}
-
-loop:
-	for i := 0; i < cfg.n; i++ {
-		if ctx.Err() != nil {
+	for i := range cfg.n {
+		if !readyToStart(ctx, i, cfg.interval) {
 			break
 		}
-		if i > 0 && cfg.interval > 0 {
-			if err := waitInterval(ctx, cfg.interval); err != nil {
-				break
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			break loop
-		case sem <- struct{}{}:
+		if !acquireSlot(ctx, sem) {
+			break
 		}
 
 		wg.Go(func() {
 			defer func() { <-sem }()
-
 			code, err := runCommand(ctx, cfg.command, cfg.args, stdin, stdout, stderr)
-			if err == nil && code == 0 {
-				return
-			}
-			if err != nil {
-				if _, ok := errors.AsType[*exec.ExitError](err); !ok && ctx.Err() == nil {
-					errorf(stderr, "%s", err.Error())
-				}
-			}
-			if code <= 0 {
-				code = 1
-			}
-			recordFailure(code)
+			state.finishCommand(ctx, stderr, code, err)
 		})
 	}
 
 	wg.Wait()
+	return state.exitCode(ctx)
+}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if failed {
-		return failCode
+func readyToStart(ctx context.Context, i int, interval time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if i == 0 || interval <= 0 {
+		return true
+	}
+	return waitInterval(ctx, interval) == nil
+}
+
+func acquireSlot(ctx context.Context, sem chan struct{}) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case sem <- struct{}{}:
+		return true
+	}
+}
+
+func (s *runState) finishCommand(ctx context.Context, stderr io.Writer, code int, err error) {
+	if err == nil && code == 0 {
+		return
+	}
+	if shouldReportStartError(ctx, err) {
+		errorf(stderr, "%s", err.Error())
+	}
+	s.recordFailure(code)
+}
+
+func shouldReportStartError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	_, isExit := errors.AsType[*exec.ExitError](err)
+	return !isExit
+}
+
+func (s *runState) recordFailure(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.failed {
+		s.failed = true
+		s.failCode = normalizeExitCode(code)
+	}
+	if !s.continueOnError {
+		s.cancel()
+	}
+}
+
+func (s *runState) exitCode(ctx context.Context) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed {
+		return s.failCode
 	}
 	if ctx.Err() != nil {
 		return 1
 	}
 	return 0
+}
+
+func normalizeExitCode(code int) int {
+	if code <= 0 {
+		return 1
+	}
+	return code
 }
 
 func waitInterval(ctx context.Context, d time.Duration) error {

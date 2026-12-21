@@ -7,7 +7,9 @@ import (
 	"os/exec"
 )
 
-func prepareCommand(cmd *exec.Cmd) {}
+func prepareCommand(cmd *exec.Cmd) {
+	// Windows has no POSIX process groups; CommandContext cancellation kills the process.
+}
 
 func cancelProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
