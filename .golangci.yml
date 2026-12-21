@@ -1,7 +1,20 @@
+version: "2"
+
 run:
-  tests: false
+  timeout: 5m
+  tests: true
 
 linters:
-  enable-all: true
-  disable:
-    - gochecknoglobals
+  default: standard
+  enable:
+    - misspell
+    - revive
+    - modernize
+    - errorlint
+    - unconvert
+    - nolintlint
+  settings:
+    revive:
+      rules:
+        - name: exported
+          disabled: true
