@@ -1,5 +1,5 @@
 module github.com/yuya-takeyama/ntimes
 
-go 1.18
+go 1.27.5
 
-require github.com/jessevdk/go-flags v1.5.0
+require github.com/spf13/pflag v1.1.0

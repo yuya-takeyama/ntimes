@@ -1,98 +1,60 @@
 package main
 
 import (
-	"fmt"
+	"context"
 	"io"
 	"os"
-	"os/exec"
-	"strconv"
-	"sync"
-
-	flags "github.com/jessevdk/go-flags"
+	"os/signal"
+	"syscall"
+	"time"
 )
-
-const appName = "ntimes"
-
-var (
-	version   = ""
-	gitCommit = ""
-)
-
-type options struct {
-	Parallels   int  `short:"p" long:"parallels" description:"Parallel degree of execution" default:"1"`
-	ShowVersion bool `short:"v" long:"version" description:"Show version"`
-}
 
 func main() {
-	var opts options
-	parser := flags.NewParser(&opts, flags.Default^flags.PrintErrors)
-	parser.Name = appName
-	parser.Usage = "N [OPTIONS] -- COMMAND"
-
-	args, err := parser.Parse()
-	if err != nil {
-		if flagsErr, ok := err.(*flags.Error); ok {
-			if flagsErr.Type == flags.ErrHelp {
-				parser.WriteHelp(os.Stderr)
-
-				return
-			}
-		}
-
-		errorf("flag parse error: %s", err)
-		os.Exit(1)
-	}
-
-	if opts.ShowVersion {
-		_, _ = io.WriteString(os.Stdout, fmt.Sprintf("%s v%s, build %s\n", appName, version, gitCommit))
-
-		return
-	}
-
-	cnt, err := strconv.Atoi(args[0])
-	cmdName := args[1]
-	cmdArgs := args[2:]
-
-	if err != nil {
-		panic(err)
-	}
-
-	ntimes(cnt, cmdName, cmdArgs, os.Stdin, os.Stdout, os.Stderr, opts.Parallels)
+	os.Exit(mainExit(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func ntimes(cnt int, cmdName string, cmdArgs []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, parallels int) {
-	var wg sync.WaitGroup
+func mainExit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	sema := make(chan bool, parallels)
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
-	for i := 0; i < cnt; i++ {
-		wg.Add(1)
-
-		go func() {
-			sema <- true
-
-			defer func() {
-				wg.Done()
-				<-sema
-			}()
-
-			cmd := exec.Command(cmdName, cmdArgs...)
-			cmd.Stdin = stdin
-			cmd.Stdout = stdout
-			cmd.Stderr = stderr
-
-			err := cmd.Run()
-			if err != nil {
-				panic(err)
-			}
-		}()
+	code := run(ctx, args, stdin, stdout, stderr)
+	if sig := receivedSignal(ctx, sigCh); sig != nil {
+		return exitCodeForSignal(sig)
 	}
-
-	wg.Wait()
-	close(sema)
+	return code
 }
 
-func errorf(message string, args ...interface{}) {
-	subMessage := fmt.Sprintf(message, args...)
-	_, _ = fmt.Fprintf(os.Stderr, "%s: %s\n", appName, subMessage)
+func receivedSignal(ctx context.Context, sigCh <-chan os.Signal) os.Signal {
+	select {
+	case sig := <-sigCh:
+		return sig
+	default:
+	}
+	if ctx.Err() == nil {
+		return nil
+	}
+	// NotifyContext can cancel before this goroutine observes sigCh.
+	select {
+	case sig := <-sigCh:
+		return sig
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
+}
+
+func exitCodeForSignal(sig os.Signal) int {
+	switch sig {
+	case os.Interrupt:
+		return 130
+	case syscall.SIGTERM:
+		return 143
+	}
+	if s, ok := sig.(syscall.Signal); ok {
+		return 128 + int(s)
+	}
+	return 1
 }

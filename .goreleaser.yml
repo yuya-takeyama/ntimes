@@ -1,23 +1,38 @@
+version: 2
+
 before:
   hooks:
-    - go mod download
+    - go mod tidy
+    - go test ./...
 
 builds:
   - env:
       - CGO_ENABLED=0
     goos:
       - linux
-      - windows
       - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
       - -X main.gitCommit={{ .ShortCommit }}
 
 archives:
-  - format_overrides:
+  - formats: [tar.gz]
+    format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
 
 checksum:
-  name_template: 'checksums.txt'
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
